@@ -559,7 +559,7 @@ export async function resolve(ref) {
 
   let data;
   try {
-    data = await api("/api/resolve", { id });
+    data = await api("/api/resolve", { id, budget: 9000 });
   } catch (e) {
     if (e && e.code) throw e;
     throw kino.error("not_found", "Ese enlace ya no está disponible");
