@@ -1,19 +1,18 @@
 {
   "id": "balandro-tv",
   "name": "Balandro",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "apiVersion": 20,
   "entry": "plugin.js",
   "icon": "icon.png",
   "hosts": [
     "alter-metro-postal-narrow.trycloudflare.com"
   ],
+  "streamHosts": "any",
   "capabilities": [
-    "browse",
     "home",
     "resolve",
-    "screen",
-    "search"
+    "screen"
   ],
   "consumes": {
     "resolver": {
@@ -27,7 +26,7 @@
   "recommends": [
     "xuper-plugin/kino-plugin-kino-resolver"
   ],
-  "description": "Balandro: películas, series y canales.",
+  "description": "Balandro: películas, series y canales, con su propia pantalla para navegar y buscar.",
   "screen": {
     "label": "Balandro",
     "icon": "movie",

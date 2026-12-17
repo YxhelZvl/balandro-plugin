@@ -1,8 +1,16 @@
-// Balandro para Kino: habla con balandro-cli y resuelve los
-// enlaces con el plugin "Kino Resolver" (door "resolver").
+// Balandro para Kino: pantalla propia sobre la API de balandro-cli.
+//
+// La API (balandro-cli/api) habla con Balandro y devuelve nodos con ids
+// estables: /api/root, /api/node?id=, /api/search?q=, /api/item?id=,
+// /api/resolve?id=. Este plugin navega esos nodos y, al reproducir, pasa el
+// enlace al plugin "Kino Resolver" (door "resolver").
 
 // Servidor FastAPI de balandro-cli detrás del Cloudflare tunnel.
 const SERVER_URL = "https://alter-metro-postal-narrow.trycloudflare.com";
+const RESOLVER = "xuper-plugin/kino-plugin-kino-resolver";
+
+const PAGE = 100;      // items por página de la API
+const MAX_ITEMS = 200; // tope guardado en el estado de la pantalla (64 KB)
 
 function baseUrl() {
   return SERVER_URL.replace(/\/+$/, "");
@@ -11,134 +19,251 @@ function baseUrl() {
 async function api(path, params) {
   const url = new URL(baseUrl() + path);
   for (const [key, value] of Object.entries(params || {})) {
-    if (value !== undefined && value !== null) url.searchParams.set(key, value);
+    if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
   }
   const res = await kino.fetch(url.toString(), { headers: { Accept: "application/json" } });
   if (!res.ok) throw kino.error("unavailable", "Servidor Balandro: " + res.status);
   const body = await res.json();
-  if (!body || body.ok !== true) throw kino.error("unavailable", (body && body.error) || "Error del servidor Balandro");
+  if (!body || body.ok !== true) {
+    throw kino.error("unavailable", (body && body.error) || "Error del servidor Balandro");
+  }
   return body;
 }
 
-function toRef(ref) {
-  try {
-    return JSON.parse(ref);
-  } catch (e) {
-    return { url: String(ref) };
-  }
+function errorText(e) {
+  return String((e && e.message) || e || "Error").slice(0, 300);
 }
 
-function toItem(entry, index, source) {
+// ---------------------------------------------------------------------------
+// estado de la pantalla
+// ---------------------------------------------------------------------------
+
+function slim(it) {
   return {
-    id: "it-" + index,
-    ref: JSON.stringify({ url: entry.url, label: entry.label, source }),
-    title: entry.label || "?",
-    kind: "movie",
+    id: String(it.id),
+    title: String(it.title || "?").slice(0, 140),
+    subtitle: it.subtitle ? String(it.subtitle).slice(0, 60) : "",
+    header: !!it.header,
+    folder: !!it.folder,
+    playable: !!it.playable,
+    kind: it.kind || "movie",
   };
 }
 
-export async function home() {
-  const data = await api("/api/menu");
-  const items = (data.items || []).filter((x) => x.folder).map((x, i) => toItem(x, i, "menu"));
-  return [{ id: "balandro", title: "Balandro", items }];
+function viewRef(s) {
+  if (s.q) return { q: String(s.q), title: String(s.title || "").slice(0, 100) };
+  return { id: String(s.node || "root"), title: String(s.title || "Balandro").slice(0, 100) };
 }
 
-export async function browse(ref) {
-  const info = toRef(ref);
-  const data = await api("/api/menu", { param: info.url });
-  return { items: (data.items || []).map((x, i) => toItem(x, i, "menu")), hasMore: false };
+function viewState(view, stack) {
+  return {
+    node: view.node,
+    title: view.title,
+    q: view.q || null,
+    items: view.items,
+    hasMore: !!view.hasMore,
+    total: view.total || view.items.length,
+    stack: stack,
+    error: null,
+  };
 }
 
-export async function search(query) {
-  const q = typeof query === "string" ? query : (query && query.q) || "";
-  if (!q) return [];
-  const data = await api("/api/search", { q });
-  return (data.items || []).map((x, i) => toItem(x, i, "search"));
-}
-
-export async function resolve(ref) {
-  const info = toRef(ref);
-  const data = await api("/api/resolve", { url: info.url });
-  const play = data.play;
-  if (!play) throw kino.error("not_found", "Ese item no tiene un enlace reproducible");
-  let result;
-  try {
-    result = await kino.plugins.call("resolver", "resolve", { url: play.url, referer: baseUrl() + "/" });
-  } catch (e) {
-    throw kino.error("provider_missing", "Instala el plugin Kino Resolver para reproducir este enlace");
+async function loadView(view) {
+  if (view.q) {
+    const data = await api("/api/search", { q: view.q, limit: PAGE });
+    return {
+      node: "search",
+      title: "Buscar: " + view.q,
+      q: view.q,
+      items: (data.items || []).map(slim),
+      hasMore: !!data.hasMore,
+      total: data.total || 0,
+    };
   }
-  const streams = (result && result.streams) || [];
-  if (!streams.length) throw kino.error("not_found", (result && result.error) || "El resolver no encontró un stream");
-  const best = streams[0];
-  const headers = {};
-  for (const h of best.headers || []) headers[h.name] = h.value;
-  if (best.referer) headers.Referer = best.referer;
-  const stream = { url: best.url, headers };
-  if (best.kind === "hls" || /\.m3u8(\?|$)/.test(best.url)) stream.mime = "application/vnd.apple.mpegurl";
-  return stream;
+  const data = await api("/api/node", { id: view.id || "root", limit: PAGE });
+  return {
+    node: data.node.id,
+    title: data.node.title || view.title || "Balandro",
+    q: null,
+    items: (data.items || []).map(slim),
+    hasMore: !!data.hasMore,
+    total: data.total || 0,
+  };
 }
 
 // ---------------------------------------------------------------------------
-// Pantalla propia: navega los menus de Balandro
+// fila de Inicio de Kino
 // ---------------------------------------------------------------------------
 
-function bar(title, stack) {
+function imageUrl(value) {
+  if (!value) return undefined;
+  const text = String(value);
+  return text.startsWith("/") ? baseUrl() + text : text;
+}
+
+export async function home() {
+  const data = await api("/api/root", { limit: 60 });
+  const items = (data.items || [])
+    .filter((it) => !it.header)
+    .slice(0, 60)
+    .map((it) => {
+      const item = {
+        id: it.id,
+        ref: it.id,
+        title: it.title,
+        kind: it.kind || "movie",
+        open: { screen: { args: { id: it.id } } },
+      };
+      const poster = imageUrl(it.thumb);
+      if (poster) item.poster = poster;
+      return item;
+    });
+  if (!items.length) return [];
+  return [{ id: "balandro-main", title: "Balandro", items }];
+}
+
+// ---------------------------------------------------------------------------
+// pantalla
+// ---------------------------------------------------------------------------
+
+function appBar(title, stack) {
   return {
     type: "AppBar",
     mergeWithKinoBar: true,
     dense: true,
-    title: title,
+    title: String(title || "Balandro").slice(0, 60),
     leading: stack.length
-      ? { type: "IconButton", icon: "arrow_back", labelText: "Atrás", onPressed: { event: "back" } }
-      : { type: "IconButton", icon: "close", labelText: "Cerrar", onPressed: { close: true } },
+      ? { type: "IconButton", icon: "arrow_back", labelText: "Atrás", labelTextEn: "Back",
+          onPressed: { event: "back" } }
+      : { type: "IconButton", icon: "close", labelText: "Cerrar", labelTextEn: "Close",
+          onPressed: { go: { close: true } } },
   };
 }
 
-function tile(entry, index) {
-  return {
-    type: "ListTile",
-    key: "i" + index,
-    title: entry.label || "?",
-    onTap: { event: "pick", arg: JSON.stringify(entry) },
-  };
-}
-
-export async function screen({ state }) {
+export async function screen({ state = {}, installed = {} }) {
   const s = state || {};
   const stack = Array.isArray(s.stack) ? s.stack : [];
   const items = Array.isArray(s.items) ? s.items : [];
   const children = [];
-  if (!stack.length) {
+
+  children.push({
+    type: "TextField",
+    key: "q",
+    kind: "search",
+    labelText: "Buscar en Balandro",
+    labelTextEn: "Search Balandro",
+    onSubmitted: { event: "search", timeoutMs: 30000 },
+  });
+
+  if (installed[RESOLVER] !== true) {
     children.push({
-      type: "TextField",
-      key: "q",
-      kind: "search",
-      labelText: "Buscar en Balandro",
-      onSubmitted: "search",
+      type: "MaterialBanner",
+      text: "Falta Kino Resolver para reproducir.",
+      textEn: "Kino Resolver is needed to play.",
+      role: "warning",
+      action: { label: "Instalar", labelEn: "Install",
+        onTap: { go: { installPlugin: { repo: RESOLVER } } } },
     });
   }
+
   if (s.error) {
-    children.push({ type: "errorState", title: "No se pudo cargar", text: String(s.error), retry: { event: "reload" } });
+    children.push({
+      type: "errorState",
+      title: "No se pudo cargar",
+      titleEn: "Could not load",
+      text: String(s.error).slice(0, 300),
+    });
+    children.push({
+      type: "ElevatedButton",
+      key: "retry",
+      labelText: "Reintentar",
+      labelTextEn: "Try again",
+      onPressed: { event: "reload" },
+    });
   }
-  items.forEach((entry, index) => children.push(tile(entry, index)));
-  if (!items.length && !s.error) children.push({ type: "Skeleton", shape: "block", height: 120 });
-  return {
+
+  for (const it of items) {
+    if (it.header) {
+      children.push({
+        type: "Text",
+        text: String(it.title || "-").slice(0, 200),
+        style: "caption",
+        color: "muted",
+      });
+      continue;
+    }
+    const tile = {
+      type: "ListTile",
+      key: "i-" + it.id,
+      title: String(it.title || "?").slice(0, 200),
+      onTap: { event: "pick", timeoutMs: 30000,
+        arg: JSON.stringify({ id: it.id, header: it.header, folder: it.folder, playable: it.playable, kind: it.kind, title: it.title }) },
+    };
+    if (it.subtitle) tile.subtitle = String(it.subtitle).slice(0, 200);
+    children.push(tile);
+  }
+
+  if (s.hasMore) {
+    children.push({
+      type: "ListTile",
+      key: "more",
+      title: "Ver más",
+      titleEn: "See more",
+      subtitle: Math.max(0, (s.total || 0) - items.length) + " restantes",
+      subtitleEn: Math.max(0, (s.total || 0) - items.length) + " left",
+      onTap: { event: "more" },
+    });
+  }
+
+  if (!items.length && !s.error) {
+    if (!s.node) {
+      for (let i = 0; i < 4; i++) children.push({ type: "Skeleton", shape: "line" });
+    } else {
+      children.push({
+        type: "emptyState",
+        title: "Sin resultados",
+        titleEn: "No results",
+        text: "Prueba con otra búsqueda o vuelve atrás.",
+        textEn: "Try another search or go back.",
+      });
+    }
+  }
+
+  const page = {
     type: "Scaffold",
-    appBar: bar(String(s.title || "Balandro"), stack),
+    appBar: appBar(s.title || "Balandro", stack),
     body: { type: "ListView", key: "list", items: children },
   };
+  if (stack.length) page.onBack = "back";
+  return page;
 }
 
 export async function screenEvent(ev) {
   const s = ev.state || {};
   const stack = Array.isArray(s.stack) ? s.stack.slice() : [];
+  const installed = ev.installed || {};
 
-  if (ev.name === "open" || ev.name === "reload") {
+  if (ev.name === "open") {
+    if (s.node) return null; // ya cargado (Kino llama a screen otra vez tras instalar)
+    const args = (ev.route && ev.route.args) || {};
     try {
-      const d = await api("/api/menu");
-      return { state: { items: d.items || [], title: d.category || "Balandro", stack: [], error: null } };
+      if (args.id && args.id !== "root") {
+        const view = await loadView({ id: String(args.id) });
+        return { state: viewState(view, [{ id: "root", title: "Balandro" }]) };
+      }
+      const view = await loadView({ id: "root" });
+      return { state: viewState(view, []) };
     } catch (e) {
-      return { state: { error: String((e && e.message) || e) } };
+      return { state: { error: errorText(e) } };
+    }
+  }
+
+  if (ev.name === "reload") {
+    try {
+      const view = await loadView(viewRef(s));
+      return { state: viewState(view, stack) };
+    } catch (e) {
+      return { state: { error: errorText(e) } };
     }
   }
 
@@ -146,53 +271,192 @@ export async function screenEvent(ev) {
     if (!stack.length) return null;
     const prev = stack.pop();
     try {
-      const d = await api("/api/menu", { param: prev.url });
-      return { state: { items: d.items || [], title: prev.label, stack, error: null } };
+      const view = await loadView(prev);
+      return { state: viewState(view, stack) };
     } catch (e) {
-      return { state: { error: String((e && e.message) || e) } };
+      return { state: { error: errorText(e) } };
     }
   }
 
   if (ev.name === "search") {
     const q = String(ev.value || "").trim();
     if (!q) return null;
+    if (s.node) stack.push(viewRef(s));
     try {
-      const d = await api("/api/search", { q });
-      return { state: { items: d.items || [], title: "Buscar: " + q, stack: [], error: null } };
+      const view = await loadView({ q });
+      return { state: viewState(view, stack) };
     } catch (e) {
-      return { state: { error: String((e && e.message) || e) } };
+      return { state: { error: errorText(e) } };
+    }
+  }
+
+  if (ev.name === "more") {
+    const offset = (s.items || []).length;
+    try {
+      const data = s.q
+        ? await api("/api/search", { q: s.q, offset, limit: PAGE })
+        : await api("/api/node", { id: s.node, offset, limit: PAGE });
+      const merged = (s.items || []).concat((data.items || []).map(slim)).slice(0, MAX_ITEMS);
+      return { state: {
+        items: merged,
+        hasMore: !!data.hasMore && merged.length < MAX_ITEMS,
+        total: data.total || s.total || merged.length,
+      } };
+    } catch (e) {
+      return { toast: errorText(e) };
     }
   }
 
   if (ev.name === "pick") {
-    let entry;
+    let sel;
     try {
-      entry = JSON.parse(ev.arg);
+      sel = JSON.parse(ev.arg);
     } catch (e) {
       return null;
     }
-    try {
-      if (entry.folder) {
-        const d = await api("/api/menu", { param: entry.url });
-        stack.push({ url: entry.url, label: String(s.title || "Balandro") });
-        return { state: { items: d.items || [], title: entry.label, stack, error: null } };
+    if (!sel || !sel.id) return null;
+    if (sel.header) return null; // separador sin acción
+
+    if (sel.folder || !sel.playable) {
+      try {
+        const data = await api("/api/node", { id: sel.id, limit: PAGE });
+        if (data.play) {
+          if (installed[RESOLVER] !== true) return { go: { installPlugin: { repo: RESOLVER } } };
+          return playAnswer(data.play, sel, sel.id);
+        }
+        if (data.notice && !(data.items || []).length) {
+          return { toast: String(data.notice).slice(0, 200) };
+        }
+        const view = {
+          node: data.node.id,
+          title: data.node.title || sel.title || "Balandro",
+          q: null,
+          items: (data.items || []).map(slim),
+          hasMore: !!data.hasMore,
+          total: data.total || 0,
+        };
+        return { state: viewState(view, stack.concat([viewRef(s)])) };
+      } catch (e) {
+        return { state: { error: errorText(e) } };
       }
-      const r = await api("/api/resolve", { url: entry.url });
-      if (!r.play) return { toast: "Ese item no tiene un enlace reproducible" };
-      return {
-        go: {
-          play: {
-            ref: entry.url,
-            kind: "movie",
-            id: String(r.play.url || entry.url),
-            title: String(r.play.title || entry.label || "").slice(0, 200),
-          },
-        },
-      };
-    } catch (e) {
-      return { state: { error: String((e && e.message) || e) } };
     }
+
+    if (installed[RESOLVER] !== true) return { go: { installPlugin: { repo: RESOLVER } } };
+    return playAnswer({ title: sel.title }, sel, sel.id);
   }
 
   return null;
+}
+
+function playAnswer(play, sel, ref) {
+  const kind = sel.kind || "movie";
+  const title = String((play && play.title) || sel.title || "Balandro").slice(0, 200);
+  return { go: { play: { ref: String(ref), kind, id: String(sel.id), title } } };
+}
+
+// ---------------------------------------------------------------------------
+// reproducción: id -> enlace sin resolver -> door resolver
+// ---------------------------------------------------------------------------
+
+function streamsOf(result) {
+  if (!result) return [];
+  if (Array.isArray(result)) return result;
+  if (Array.isArray(result.streams)) return result.streams;
+  if (result.stream) return [result.stream];
+  if (result.url) return [result];
+  const nested = result.data || result.result;
+  if (nested && nested !== result) return streamsOf(nested);
+  if (Array.isArray(result.items)) return result.items;
+  return [];
+}
+
+function headersOf(stream) {
+  const out = {};
+  const raw = stream.headers;
+  if (Array.isArray(raw)) {
+    for (const h of raw) {
+      if (Array.isArray(h) && h.length >= 2) out[String(h[0])] = String(h[1]);
+      else if (h && h.name && h.value !== undefined && h.value !== null) out[String(h.name)] = String(h.value);
+    }
+  } else if (raw && typeof raw === "object") {
+    for (const [key, value] of Object.entries(raw)) {
+      if (value !== undefined && value !== null) out[key] = String(value);
+    }
+  }
+  if (stream.referer && !out.Referer) out.Referer = String(stream.referer);
+  if (stream.userAgent && !out["User-Agent"]) out["User-Agent"] = String(stream.userAgent);
+  return out;
+}
+
+function mimeOf(stream) {
+  if (stream.mime) return String(stream.mime);
+  if (stream.kind === "hls" || /\.m3u8(\?|$)/.test(String(stream.url || ""))) {
+    return "application/vnd.apple.mpegurl";
+  }
+  return "";
+}
+
+function refId(ref) {
+  const text = String(ref || "");
+  if (text.startsWith("{")) {
+    try {
+      const old = JSON.parse(text);
+      if (old && typeof old.url === "string") return old.url; // refs del plugin anterior
+    } catch (e) { /* no era JSON */ }
+  }
+  return text;
+}
+
+export async function resolve(ref) {
+  const id = refId(ref);
+  await null; // valida después del primer await (Kino antiguo no captura el throw)
+  if (!id) throw kino.error("not_found", "Falta la referencia del título");
+  if (typeof kino.plugins !== "object") {
+    throw kino.error("unavailable", "Actualiza Kino para usar el resolvedor");
+  }
+
+  let data;
+  try {
+    data = await api("/api/resolve", { id });
+  } catch (e) {
+    if (e && e.code) throw e;
+    throw kino.error("not_found", "Ese enlace ya no está disponible");
+  }
+  const play = (data && data.play) || {};
+  if (!play.url) throw kino.error("not_found", "Ese enlace ya no está disponible");
+  const referer = /^https?:\/\//.test(play.referer || "") ? play.referer : baseUrl() + "/";
+
+  let result;
+  try {
+    result = await kino.plugins.call("resolver", "resolve", { url: play.url, referer });
+  } catch (e) {
+    const code = (e && e.code) || "provider_failed";
+    if (code === "provider_missing") {
+      throw kino.error("unavailable", "Instala el plugin Kino Resolver para reproducir");
+    }
+    if (code === "not_declared") {
+      throw kino.error("unavailable", "Kino Resolver no ofrece el door resolver");
+    }
+    throw kino.error("unavailable", "Kino Resolver: " + code);
+  }
+
+  const streams = streamsOf(result).filter((x) => x && typeof x.url === "string" && /^https?:\/\//.test(x.url));
+  if (!streams.length) throw kino.error("not_found", "Kino Resolver no encontró un enlace");
+
+  const first = streams[0];
+  const stream = { url: first.url, headers: headersOf(first) };
+  const mime = mimeOf(first);
+  if (mime) stream.mime = mime;
+
+  const alternatives = [];
+  for (const other of streams.slice(1, 9)) {
+    const alt = { url: other.url };
+    const headers = headersOf(other);
+    if (Object.keys(headers).length) alt.headers = headers;
+    const otherMime = mimeOf(other);
+    if (otherMime) alt.mime = otherMime;
+    alternatives.push(alt);
+  }
+  if (alternatives.length) stream.alternatives = alternatives;
+  return stream;
 }
