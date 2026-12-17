@@ -152,6 +152,8 @@ export async function screen({ state = {}, installed = {} }) {
     kind: "search",
     labelText: "Buscar en Balandro",
     labelTextEn: "Search Balandro",
+    hintText: "En todos los canales",
+    hintTextEn: "All channels",
     onSubmitted: { event: "search", timeoutMs: 30000 },
   });
 
@@ -307,6 +309,34 @@ export async function screenEvent(ev) {
     }
   }
 
+  if (ev.name === "channel_search") {
+    const inputs = (s.inputs || {});
+    const typed = typeof ev.value === "string"
+      ? ev.value
+      : ((ev.value && ev.value.sq) || inputs.sq || "");
+    const q = String(typed).trim();
+    const target = s.pendingSearch;
+    if (!q || !target) return null;
+    try {
+      const data = await api("/api/node", { id: target.id, q, limit: PAGE });
+      const view = {
+        node: data.node.id,
+        title: data.node.title || target.title || "Balandro",
+        q: null,
+        items: (data.items || []).map(slim),
+        hasMore: !!data.hasMore,
+        total: data.total || 0,
+      };
+      return { state: {
+        ...viewState(view, stack.concat([viewRef(s)])),
+        pendingSearch: null,
+        inputs: { sq: "" },
+      } };
+    } catch (e) {
+      return { state: { error: errorText(e), pendingSearch: null } };
+    }
+  }
+
   if (ev.name === "pick") {
     let sel;
     try {
@@ -320,6 +350,29 @@ export async function screenEvent(ev) {
     if (sel.folder || !sel.playable) {
       try {
         const data = await api("/api/node", { id: sel.id, limit: PAGE });
+        if (data.needsQuery) {
+          const target = { id: data.node.id, title: data.node.title || sel.title || "Balandro" };
+          const where = String(s.title || target.title).slice(0, 60);
+          return {
+            state: { pendingSearch: target },
+            dialog: {
+              title: ("Buscar en " + where).slice(0, 80),
+              body: [{
+                type: "TextField",
+                key: "sq",
+                kind: "search",
+                autofocus: true,
+                labelText: "Título a buscar",
+                labelTextEn: "Title to search",
+                onSubmitted: "channel_search",
+              }],
+              buttons: [
+                { label: "Cancelar", labelEn: "Cancel" },
+                { label: "Buscar", labelEn: "Search", event: "channel_search" },
+              ],
+            },
+          };
+        }
         if (data.play) {
           if (installed[RESOLVER] !== true) return { go: { installPlugin: { repo: RESOLVER } } };
           return playAnswer(data.play, sel, sel.id);
