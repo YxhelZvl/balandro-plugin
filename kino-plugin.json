@@ -1,7 +1,7 @@
 {
   "id": "balandro-tv",
   "name": "Balandro-NO INSTALAR",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "apiVersion": 20,
   "entry": "plugin.js",
   "icon": "icon.png",
