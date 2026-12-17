@@ -546,13 +546,16 @@ function refId(ref) {
   return text;
 }
 
+function streamFrom(raw) {
+  const stream = { url: String(raw.url), headers: headersOf(raw) };
+  if (raw.mime) stream.mime = String(raw.mime);
+  return stream;
+}
+
 export async function resolve(ref) {
   const id = refId(ref);
   await null; // valida después del primer await (Kino antiguo no captura el throw)
   if (!id) throw kino.error("not_found", "Falta la referencia del título");
-  if (typeof kino.plugins !== "object") {
-    throw kino.error("unavailable", "Actualiza Kino para usar el resolvedor");
-  }
 
   let data;
   try {
@@ -561,8 +564,20 @@ export async function resolve(ref) {
     if (e && e.code) throw e;
     throw kino.error("not_found", "Ese enlace ya no está disponible");
   }
+
+  if (data && data.reason === "torrent") {
+    throw kino.error("unavailable", "torrent", {
+      userMessage: data.message || "Los torrents todavía no se pueden reproducir.",
+    });
+  }
+  if (data && data.stream && data.stream.url) return streamFrom(data.stream);
+
+  // Respaldo: el door "resolver" de Kino.
   const play = (data && data.play) || {};
   if (!play.url) throw kino.error("not_found", "Ese enlace ya no está disponible");
+  if (typeof kino.plugins !== "object") {
+    throw kino.error("unavailable", "Actualiza Kino para usar el resolvedor");
+  }
   const referer = /^https?:\/\//.test(play.referer || "") ? play.referer : baseUrl() + "/";
 
   let result;

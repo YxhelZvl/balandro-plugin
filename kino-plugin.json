@@ -1,7 +1,7 @@
 {
   "id": "balandro-tv",
   "name": "Balandro-NO INSTALAR",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "apiVersion": 20,
   "entry": "plugin.js",
   "icon": "icon.png",
@@ -26,7 +26,7 @@
   "recommends": [
     "xuper-plugin/kino-plugin-kino-resolver"
   ],
-  "description": "Balandro: películas, series y canales, con su propia pantalla para navegar y buscar.Resuelve los videos con ayuda de Kino-Resolver",
+  "description": "Balandro: películas, series y canales, con su propia pantalla para navegar y buscar.",
   "screen": {
     "label": "Balandro",
     "icon": "movie",
