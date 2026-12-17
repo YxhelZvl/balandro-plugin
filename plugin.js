@@ -77,3 +77,122 @@ export async function resolve(ref) {
   if (best.kind === "hls" || /\.m3u8(\?|$)/.test(best.url)) stream.mime = "application/vnd.apple.mpegurl";
   return stream;
 }
+
+// ---------------------------------------------------------------------------
+// Pantalla propia: navega los menus de Balandro
+// ---------------------------------------------------------------------------
+
+function bar(title, stack) {
+  return {
+    type: "AppBar",
+    mergeWithKinoBar: true,
+    dense: true,
+    title: title,
+    leading: stack.length
+      ? { type: "IconButton", icon: "arrow_back", labelText: "Atrás", onPressed: { event: "back" } }
+      : { type: "IconButton", icon: "close", labelText: "Cerrar", onPressed: { close: true } },
+  };
+}
+
+function tile(entry, index) {
+  return {
+    type: "ListTile",
+    key: "i" + index,
+    title: entry.label || "?",
+    onTap: { event: "pick", arg: JSON.stringify(entry) },
+  };
+}
+
+export async function screen({ state }) {
+  const s = state || {};
+  const stack = Array.isArray(s.stack) ? s.stack : [];
+  const items = Array.isArray(s.items) ? s.items : [];
+  const children = [];
+  if (!stack.length) {
+    children.push({
+      type: "TextField",
+      key: "q",
+      kind: "search",
+      labelText: "Buscar en Balandro",
+      onSubmitted: "search",
+    });
+  }
+  if (s.error) {
+    children.push({ type: "errorState", title: "No se pudo cargar", text: String(s.error), retry: { event: "reload" } });
+  }
+  items.forEach((entry, index) => children.push(tile(entry, index)));
+  if (!items.length && !s.error) children.push({ type: "Skeleton", shape: "block", height: 120 });
+  return {
+    type: "Scaffold",
+    appBar: bar(String(s.title || "Balandro"), stack),
+    body: { type: "ListView", key: "list", items: children },
+  };
+}
+
+export async function screenEvent(ev) {
+  const s = ev.state || {};
+  const stack = Array.isArray(s.stack) ? s.stack.slice() : [];
+
+  if (ev.name === "open" || ev.name === "reload") {
+    try {
+      const d = await api("/api/menu");
+      return { state: { items: d.items || [], title: d.category || "Balandro", stack: [], error: null } };
+    } catch (e) {
+      return { state: { error: String((e && e.message) || e) } };
+    }
+  }
+
+  if (ev.name === "back") {
+    if (!stack.length) return null;
+    const prev = stack.pop();
+    try {
+      const d = await api("/api/menu", { param: prev.url });
+      return { state: { items: d.items || [], title: prev.label, stack, error: null } };
+    } catch (e) {
+      return { state: { error: String((e && e.message) || e) } };
+    }
+  }
+
+  if (ev.name === "search") {
+    const q = String(ev.value || "").trim();
+    if (!q) return null;
+    try {
+      const d = await api("/api/search", { q });
+      return { state: { items: d.items || [], title: "Buscar: " + q, stack: [], error: null } };
+    } catch (e) {
+      return { state: { error: String((e && e.message) || e) } };
+    }
+  }
+
+  if (ev.name === "pick") {
+    let entry;
+    try {
+      entry = JSON.parse(ev.arg);
+    } catch (e) {
+      return null;
+    }
+    try {
+      if (entry.folder) {
+        const d = await api("/api/menu", { param: entry.url });
+        stack.push({ url: entry.url, label: String(s.title || "Balandro") });
+        return { state: { items: d.items || [], title: entry.label, stack, error: null } };
+      }
+      const r = await api("/api/resolve", { url: entry.url });
+      if (!r.play) return { toast: "Ese item no tiene un enlace reproducible" };
+      return {
+        go: {
+          play: {
+            ref: entry.url,
+            kind: "movie",
+            id: String(r.play.url || entry.url),
+            title: String(r.play.title || entry.label || "").slice(0, 200),
+          },
+        },
+      };
+    } catch (e) {
+      return { state: { error: String((e && e.message) || e) } };
+    }
+  }
+
+  return null;
+}
