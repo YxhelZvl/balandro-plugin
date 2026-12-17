@@ -43,6 +43,7 @@ function slim(it) {
     id: String(it.id),
     title: String(it.title || "?").slice(0, 140),
     subtitle: it.subtitle ? String(it.subtitle).slice(0, 60) : "",
+    thumb: it.thumb ? String(it.thumb).slice(0, 220) : "",
     header: !!it.header,
     folder: !!it.folder,
     playable: !!it.playable,
@@ -126,6 +127,23 @@ export async function home() {
 // pantalla
 // ---------------------------------------------------------------------------
 
+// Items de utilidad de Balandro que dentro de Kino solo estorban (la
+// configuración del plugin vive en Kino, no en menús de Kodi).
+const UTILITY = /^(ayuda|ajustes|preferencias|descargas|informaci[oó]n parental|establecer un pin|cerrar sesi[oó]n)\b/i;
+
+function useful(it) {
+  return !UTILITY.test(String(it.title || "").trim());
+}
+
+function pickAction(it) {
+  return {
+    event: "pick",
+    timeoutMs: 30000,
+    arg: JSON.stringify({ id: it.id, header: it.header, folder: it.folder,
+      playable: it.playable, kind: it.kind, title: it.title }),
+  };
+}
+
 function appBar(title, stack) {
   return {
     type: "AppBar",
@@ -140,10 +158,44 @@ function appBar(title, stack) {
   };
 }
 
+function gridTile(it) {
+  const thumb = imageUrl(it.thumb);
+  const inner = [];
+  if (thumb) {
+    inner.push({ type: "CircleAvatar", image: thumb, radius: 32, labelText: String(it.title).slice(0, 80) });
+  }
+  inner.push({ type: "Text", text: String(it.title || "?").slice(0, 80), style: "caption", maxLines: 2, textAlign: "center" });
+  return {
+    type: "Card",
+    key: "c-" + it.id,
+    span: { compact: 6, medium: 4, expanded: 3 },
+    onTap: pickAction(it),
+    children: [{ type: "Column", padding: 8, gap: 4, crossAxisAlignment: "center", children: inner }],
+  };
+}
+
+function listTile(it) {
+  const tile = {
+    type: "ListTile",
+    key: "i-" + it.id,
+    title: String(it.title || "?").slice(0, 200),
+    onTap: pickAction(it),
+  };
+  if (it.subtitle) tile.subtitle = String(it.subtitle).slice(0, 200);
+  const thumb = imageUrl(it.thumb);
+  if (thumb) {
+    tile.leading = { type: "Image", url: thumb, aspect: "1:1", width: 40, fit: "cover" };
+  } else if (it.playable) {
+    tile.leading = { type: "Icon", name: "play" };
+  }
+  return tile;
+}
+
 export async function screen({ state = {}, installed = {} }) {
   const s = state || {};
   const stack = Array.isArray(s.stack) ? s.stack : [];
-  const items = Array.isArray(s.items) ? s.items : [];
+  const items = (Array.isArray(s.items) ? s.items : []).filter(useful);
+  const atRoot = !stack.length && (s.node === "root" || !s.node);
   const children = [];
 
   children.push({
@@ -160,6 +212,7 @@ export async function screen({ state = {}, installed = {} }) {
   if (installed[RESOLVER] !== true) {
     children.push({
       type: "MaterialBanner",
+      key: "resolver",
       text: "Falta Kino Resolver para reproducir.",
       textEn: "Kino Resolver is needed to play.",
       role: "warning",
@@ -171,6 +224,7 @@ export async function screen({ state = {}, installed = {} }) {
   if (s.error) {
     children.push({
       type: "errorState",
+      key: "error",
       title: "No se pudo cargar",
       titleEn: "Could not load",
       text: String(s.error).slice(0, 300),
@@ -184,25 +238,23 @@ export async function screen({ state = {}, installed = {} }) {
     });
   }
 
-  for (const it of items) {
-    if (it.header) {
-      children.push({
-        type: "Text",
-        text: String(it.title || "-").slice(0, 200),
-        style: "caption",
-        color: "muted",
-      });
-      continue;
-    }
-    const tile = {
-      type: "ListTile",
-      key: "i-" + it.id,
-      title: String(it.title || "?").slice(0, 200),
-      onTap: { event: "pick", timeoutMs: 30000,
-        arg: JSON.stringify({ id: it.id, header: it.header, folder: it.folder, playable: it.playable, kind: it.kind, title: it.title }) },
-    };
-    if (it.subtitle) tile.subtitle = String(it.subtitle).slice(0, 200);
-    children.push(tile);
+  if (atRoot) {
+    const tiles = items.filter((it) => !it.header);
+    if (tiles.length) children.push({ type: "Row", key: "grid", wrap: true, gap: 8, children: tiles.map(gridTile) });
+  } else {
+    items.forEach((it, index) => {
+      if (it.header) {
+        children.push({
+          type: "Text",
+          key: "h-" + index,
+          text: String(it.title || "-").slice(0, 200),
+          style: "caption",
+          color: "muted",
+        });
+      } else {
+        children.push(listTile(it));
+      }
+    });
   }
 
   if (s.hasMore) {
@@ -219,10 +271,11 @@ export async function screen({ state = {}, installed = {} }) {
 
   if (!items.length && !s.error) {
     if (!s.node) {
-      for (let i = 0; i < 4; i++) children.push({ type: "Skeleton", shape: "line" });
+      for (let i = 0; i < 4; i++) children.push({ type: "Skeleton", key: "sk-" + i, shape: "line" });
     } else {
       children.push({
         type: "emptyState",
+        key: "empty",
         title: "Sin resultados",
         titleEn: "No results",
         text: "Prueba con otra búsqueda o vuelve atrás.",
