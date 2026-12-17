@@ -1,12 +1,11 @@
-// Balandro para Kino: habla con el FastAPI de balandro-cli y resuelve los
+// Balandro para Kino: habla con balandro-cli y resuelve los
 // enlaces con el plugin "Kino Resolver" (door "resolver").
 
 // Servidor FastAPI de balandro-cli detrás del Cloudflare tunnel.
-// (También se puede escribir otra URL en el ajuste "Servidor Balandro".)
-const DEFAULT_SERVER = "https://alter-metro-postal-narrow.trycloudflare.com";
+const SERVER_URL = "https://alter-metro-postal-narrow.trycloudflare.com";
 
 function baseUrl() {
-  return String(kino.config.get("serverUrl") || DEFAULT_SERVER).replace(/\/+$/, "");
+  return SERVER_URL.replace(/\/+$/, "");
 }
 
 async function api(path, params) {

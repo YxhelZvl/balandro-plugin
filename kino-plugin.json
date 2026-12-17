@@ -1,7 +1,7 @@
 {
   "id": "balandro-tv",
   "name": "Balandro",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "apiVersion": 20,
   "entry": "plugin.js",
   "icon": "icon.png",
@@ -25,15 +25,6 @@
   },
   "recommends": [
     "xuper-plugin/kino-plugin-kino-resolver"
-  ],
-  "settings": [
-    {
-      "key": "serverUrl",
-      "label": "Servidor Balandro",
-      "type": "url",
-      "required": true,
-      "hint": "https://alter-metro-postal-narrow.trycloudflare.com (o el servidor que uses)"
-    }
   ],
   "description": "Balandro: películas, series y canales."
 }
