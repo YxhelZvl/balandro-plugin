@@ -66,6 +66,9 @@ function viewState(view, stack) {
     total: view.total || view.items.length,
     stack: stack,
     error: null,
+    loading: false,
+    pending: null,
+    pendingSearch: null,
   };
 }
 
@@ -129,7 +132,7 @@ export async function home() {
 
 // Items de utilidad de Balandro que dentro de Kino solo estorban (la
 // configuración del plugin vive en Kino, no en menús de Kodi).
-const UTILITY = /^(ayuda|ajustes|preferencias|descargas|informaci[oó]n parental|establecer un pin|cerrar sesi[oó]n)\b/i;
+const UTILITY = /^(ayuda|ajustes|preferencias|preferidos|descargas|informaci[oó]n parental|establecer un pin|cerrar sesi[oó]n)\b/i;
 
 function useful(it) {
   return !UTILITY.test(String(it.title || "").trim());
@@ -238,6 +241,15 @@ export async function screen({ state = {}, installed = {} }) {
     });
   }
 
+  if (s.loading) {
+    children.push({
+      type: "loading",
+      key: "loading",
+      text: String(s.loadingText || "Cargando…").slice(0, 200),
+      textEn: String(s.loadingTextEn || "Loading…").slice(0, 200),
+    });
+  }
+
   if (atRoot) {
     const tiles = items.filter((it) => !it.header);
     if (tiles.length) children.push({ type: "Row", key: "grid", wrap: true, gap: 8, children: tiles.map(gridTile) });
@@ -290,6 +302,7 @@ export async function screen({ state = {}, installed = {} }) {
     body: { type: "ListView", key: "list", items: children },
   };
   if (stack.length) page.onBack = "back";
+  if (s.loading) page.every = { ms: 1000, event: "tick" };
   return page;
 }
 
@@ -336,12 +349,43 @@ export async function screenEvent(ev) {
   if (ev.name === "search") {
     const q = String(ev.value || "").trim();
     if (!q) return null;
-    if (s.node) stack.push(viewRef(s));
+    return { state: {
+      loading: true,
+      loadingText: "Buscando «" + q + "» en todos los canales…",
+      loadingTextEn: 'Searching "' + q + '" in all channels…',
+      pending: { type: "global", q, from: viewRef(s) },
+    } };
+  }
+
+  if (ev.name === "tick") {
+    const p = s.pending;
+    if (!s.loading || !p) return null;
+    const nextStack = stack.concat([p.from || viewRef(s)]);
     try {
-      const view = await loadView({ q });
-      return { state: viewState(view, stack) };
+      if (p.type === "channel") {
+        const data = await api("/api/node", { id: p.id, q: p.q, limit: PAGE });
+        const view = {
+          node: data.node.id,
+          title: data.node.title || "Balandro",
+          q: null,
+          items: (data.items || []).map(slim),
+          hasMore: !!data.hasMore,
+          total: data.total || 0,
+        };
+        return { state: { ...viewState(view, nextStack), inputs: { sq: "" } } };
+      }
+      const data = await api("/api/search", { q: p.q, limit: PAGE });
+      const view = {
+        node: "search",
+        title: "Buscar: " + p.q,
+        q: p.q,
+        items: (data.items || []).map(slim),
+        hasMore: !!data.hasMore,
+        total: data.total || 0,
+      };
+      return { state: viewState(view, nextStack) };
     } catch (e) {
-      return { state: { error: errorText(e) } };
+      return { state: { error: errorText(e), loading: false, pending: null } };
     }
   }
 
@@ -369,25 +413,14 @@ export async function screenEvent(ev) {
       : ((ev.value && ev.value.sq) || inputs.sq || "");
     const q = String(typed).trim();
     const target = s.pendingSearch;
-    if (!q || !target) return null;
-    try {
-      const data = await api("/api/node", { id: target.id, q, limit: PAGE });
-      const view = {
-        node: data.node.id,
-        title: data.node.title || target.title || "Balandro",
-        q: null,
-        items: (data.items || []).map(slim),
-        hasMore: !!data.hasMore,
-        total: data.total || 0,
-      };
-      return { state: {
-        ...viewState(view, stack.concat([viewRef(s)])),
-        pendingSearch: null,
-        inputs: { sq: "" },
-      } };
-    } catch (e) {
-      return { state: { error: errorText(e), pendingSearch: null } };
-    }
+    if (!q || !target || !target.id) return null;
+    const where = String(s.title || target.title || "el canal").slice(0, 60);
+    return { state: {
+      loading: true,
+      loadingText: "Buscando «" + q + "» en " + where + "…",
+      loadingTextEn: 'Searching "' + q + '" in ' + where + "…",
+      pending: { type: "channel", id: target.id, q, from: viewRef(s) },
+    } };
   }
 
   if (ev.name === "pick") {
